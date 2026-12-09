@@ -124,7 +124,7 @@ class ViolationDetector:
         mode = mode_raw.strip().lower() if mode_raw else ""
         if not mode:
             mode = "auto"
-        elif mode not in ("auto", "llm_score", "decisions", "luna"):
+        elif mode not in ("auto", "llm_score", "decisions", "luna", "bedrock"):
             logger.warning("Unknown detection mode '%s', falling back to 'auto'", mode_raw)
             mode = "auto"
 
@@ -181,6 +181,12 @@ class ViolationDetector:
         elif self.detection_mode == "luna":
             result = self._judge_by_chat_pipeline(text, articles)
             method = "Luna"
+        elif self.detection_mode == "bedrock":
+            # 経路 B: Bedrock 通常呼び出しで warn/safe + 条文候補を JSON 出力
+            result = self._judge_by_chat_pipeline(
+                text, articles, prompt_name="judge_decision_bedrock.txt", reason_tag="bedrock"
+            )
+            method = "Bedrock"
         else:
             result = self._judge_by_llm(text, articles)
             method = "LLM"
@@ -431,10 +437,18 @@ class ViolationDetector:
             "candidates": candidate_ids,
         }
 
-    def _judge_by_chat_pipeline(self, text: str, articles: list) -> dict:
+    def _judge_by_chat_pipeline(
+        self,
+        text: str,
+        articles: list,
+        prompt_name: str = "judge_decision.txt",
+        reason_tag: str = "luna",
+    ) -> dict:
         articles_text = _articles_text(articles)
 
-        template = _load_prompt("judge_decision.txt")
+        template = _load_prompt(prompt_name)
+        if not template and prompt_name != "judge_decision.txt":
+            template = _load_prompt("judge_decision.txt")
         part1 = _render_template(template, articles_text=articles_text).replace(
             _DECISION_TEXT_PLACEHOLDER, text
         )
@@ -501,10 +515,10 @@ class ViolationDetector:
                 article_id, step2_reason = self._pick_article(
                     text, candidate_ids, articles, step1_reason
                 )
-                final_reason = f"[luna] {step2_reason}"
+                final_reason = f"[{reason_tag}] {step2_reason}"
             else:
                 article_id = None
-                final_reason = f"[luna] {step1_reason}"
+                final_reason = f"[{reason_tag}] {step1_reason}"
 
             return {
                 "is_violation": is_warn,

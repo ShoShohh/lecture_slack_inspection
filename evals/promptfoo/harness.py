@@ -31,18 +31,29 @@ import requests  # noqa: E402
 from openai import OpenAI  # noqa: E402
 
 import app_inspect.services.violation_detector as vd  # noqa: E402
+from common.bedrock_chat import (  # noqa: E402
+    DEFAULT_BEDROCK_MODEL,
+    create_bedrock_client,
+)
 
-MODELS = {"decisions": "gpt-6-luna", "luna": "gpt-6-luna", "llm_score": "gpt-4o-mini"}
+MODELS = {
+    "decisions": "gpt-6-luna",
+    "luna": "gpt-6-luna",
+    "llm_score": "gpt-4o-mini",
+    "bedrock": DEFAULT_BEDROCK_MODEL,
+}
 ERROR_PREFIX = "LLM判定エラー"
 TRANSIENT_STATUS = {429, 500, 502, 503, 504}
 RETRY_WAIT_SEC = 3.0
 MAX_TRANSIENT_RETRIES = 3
 
 # USD / 100 万トークン（docs/research/20261013_detection_model_migration.md の 6.2）
+# Bedrock Nova Lite: AWS 公開料金（入力 $0.06 / 出力 $0.24 per 1M tokens, 2025 時点の目安）
 PRICES = {
     ("decisions", "gpt-6-luna"): {"in": 0.10, "cached": 0.10, "out": 0.0},
     ("chat", "gpt-6-luna"): {"in": 0.10, "cached": 0.01, "out": 0.50},
     ("chat", "gpt-4o-mini"): {"in": 0.15, "cached": 0.075, "out": 0.60},
+    ("chat", DEFAULT_BEDROCK_MODEL): {"in": 0.06, "cached": 0.06, "out": 0.24},
 }
 
 _tl = threading.local()
@@ -160,17 +171,27 @@ def load_api_key() -> str:
     raise RuntimeError("OPENAI_API_KEY（または .env の LLM_API_KEY）がありません")
 
 
-_client = None
+_clients: dict[str, RecordingClient] = {}
 _client_lock = threading.Lock()
+_patches_installed = False
 
 
-def get_client(prompts_from_head: bool = False) -> RecordingClient:
-    global _client
+def get_client(prompts_from_head: bool = False, mode: str = "decisions") -> RecordingClient:
+    """mode が bedrock なら Bedrock クライアント、それ以外は OpenAI クライアントを返す。"""
+    global _patches_installed
+    key = "bedrock" if mode == "bedrock" else "openai"
     with _client_lock:
-        if _client is None:
+        if not _patches_installed:
             install_patches(prompts_from_head)
-            _client = RecordingClient(OpenAI(api_key=load_api_key(), max_retries=2, timeout=60))
-    return _client
+            _patches_installed = True
+        if key not in _clients:
+            if key == "bedrock":
+                _clients[key] = RecordingClient(create_bedrock_client())
+            else:
+                _clients[key] = RecordingClient(
+                    OpenAI(api_key=load_api_key(), max_retries=2, timeout=60)
+                )
+        return _clients[key]
 
 
 def cost_of(calls: list[dict]) -> float:
@@ -178,7 +199,12 @@ def cost_of(calls: list[dict]) -> float:
     for c in calls:
         p = PRICES.get((c.get("api"), c.get("model")))
         if not p:
-            continue
+            # Bedrock 推論プロファイル等で model 名が違う場合のフォールバック
+            model = c.get("model") or ""
+            if c.get("api") == "chat" and "nova-lite" in model:
+                p = PRICES.get(("chat", DEFAULT_BEDROCK_MODEL))
+            if not p:
+                continue
         cached = c.get("cached", 0) or 0
         total += ((c.get("in", 0) - cached) * p["in"] + cached * p["cached"] + c.get("out", 0) * p["out"]) / 1e6
     return total
@@ -188,7 +214,7 @@ def detect(text: str, mode: str = "decisions", model: str | None = None, retries
            prompts_from_head: bool = False) -> dict:
     """本番の ViolationDetector で 1 投稿を判定し、評価用の結果を返す（判定の失敗は error に入る）"""
     model = model or MODELS[mode]
-    client = get_client(prompts_from_head)
+    client = get_client(prompts_from_head, mode=mode)
     last_err = ""
     calls: list = []
     for attempt in range(retries + 1):

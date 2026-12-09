@@ -1,8 +1,8 @@
 """promptfoo の Python のプロバイダー。本番の判定のコード（ViolationDetector）で 1 投稿を判定する。
 
 promptfooconfig.yml の providers の config:
-  mode: decisions（新方式。既定）／luna（予備経路だけ）／llm_score（旧方式）
-  model: 判定のモデル（省略時は mode ごとの既定。decisions・luna は gpt-6-luna、llm_score は gpt-4o-mini）
+  mode: decisions／luna／llm_score／bedrock（Bedrock Nova Lite・経路 B）
+  model: 判定のモデル（省略時は mode ごとの既定。bedrock は amazon.nova-lite-v1:0）
   prompts_from_head: true なら、プロンプトを git の HEAD の版から読む（既定は false＝作業ツリーの版）
 
 prompt には投稿の本文（{{text}}）が入る。output は JSON の dict（is_violation・article_id・error など。harness.detect）

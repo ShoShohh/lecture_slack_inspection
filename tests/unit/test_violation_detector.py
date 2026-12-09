@@ -131,6 +131,8 @@ def _make_chat_response(content: dict | str) -> MagicMock:
         (None, "luna", "gpt-4o-mini", "luna"),
         (None, "llm_score", "gpt-6-luna", "llm_score"),
         ("decisions", None, "gpt-4o-mini", "decisions"),
+        (None, "bedrock", "amazon.nova-lite-v1:0", "bedrock"),
+        ("bedrock", None, "amazon.nova-lite-v1:0", "bedrock"),
         # 未知の値 (autoへフォールバック)
         (None, "unknown_mode", "gpt-6-luna", "decisions"),
         ("invalid_env_mode", None, "gpt-6-luna", "decisions"),
@@ -701,3 +703,47 @@ def test_choose_article_empty_candidates_raises_value_error(
         detector._choose_article("テスト投稿", [])
 
     mock_openai_client.chat.completions.create.assert_not_called()
+
+
+def test_bedrock_mode_uses_chat_pipeline_and_bedrock_tag(
+    tmp_articles_file, mock_openai_client
+):
+    mock_openai_client.chat.completions.create.side_effect = [
+        _make_chat_response(
+            {
+                "decision": "warn",
+                "candidates": ["11-xiii", "11-xvi"],
+                "reason": "外部グループ勧誘",
+            }
+        ),
+        _make_chat_response({"article_id": "11-xiii", "reason": "WhatsApp招待"}),
+    ]
+    detector = ViolationDetector(
+        openai_client=mock_openai_client,
+        judge_model="amazon.nova-lite-v1:0",
+        articles_path=tmp_articles_file,
+        detection_mode="bedrock",
+    )
+    result = detector.detect("Join my WhatsApp group https://chat.whatsapp.com/x")
+    assert result.method == "Bedrock"
+    assert result.is_violation is True
+    assert result.article_id == "11-xiii"
+    assert "[bedrock]" in result.reason
+    assert mock_openai_client.chat.completions.create.call_count == 2
+
+
+def test_bedrock_mode_safe_skips_article_choice(tmp_articles_file, mock_openai_client):
+    mock_openai_client.chat.completions.create.return_value = _make_chat_response(
+        {"decision": "safe", "candidates": ["11-xvi"], "reason": "自己紹介のみ"}
+    )
+    detector = ViolationDetector(
+        openai_client=mock_openai_client,
+        judge_model="amazon.nova-lite-v1:0",
+        articles_path=tmp_articles_file,
+        detection_mode="bedrock",
+    )
+    result = detector.detect("Hello everyone, nice to meet you")
+    assert result.method == "Bedrock"
+    assert result.is_violation is False
+    assert result.article_id is None
+    assert mock_openai_client.chat.completions.create.call_count == 1

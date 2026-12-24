@@ -11,6 +11,7 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
@@ -46,7 +47,8 @@ def main() -> int:
     ap.add_argument("--mode", default="bedrock")
     ap.add_argument("--model", default=None)
     ap.add_argument("--limit", type=int, default=None)
-    ap.add_argument("--workers", type=int, default=2)
+    ap.add_argument("--workers", type=int, default=1)
+    ap.add_argument("--sleep", type=float, default=0.4, help="1 件ごとの待機秒（スロットリング緩和）")
     a = ap.parse_args()
 
     cases = load_cases(a.dataset, a.limit)
@@ -54,14 +56,23 @@ def main() -> int:
 
     results: list[dict] = [None] * len(cases)  # type: ignore
     done = 0
-    with ThreadPoolExecutor(max_workers=max(1, a.workers)) as ex:
-        futs = {ex.submit(one, c, a.mode, a.model): i for i, c in enumerate(cases)}
-        for fut in as_completed(futs):
-            i = futs[fut]
-            results[i] = fut.result()
+    if a.workers <= 1:
+        for i, c in enumerate(cases):
+            results[i] = one(c, a.mode, a.model)
             done += 1
             if done % 25 == 0 or done == len(cases):
                 print(f"{done}/{len(cases)}", flush=True)
+            if a.sleep > 0 and done < len(cases):
+                time.sleep(a.sleep)
+    else:
+        with ThreadPoolExecutor(max_workers=a.workers) as ex:
+            futs = {ex.submit(one, c, a.mode, a.model): i for i, c in enumerate(cases)}
+            for fut in as_completed(futs):
+                i = futs[fut]
+                results[i] = fut.result()
+                done += 1
+                if done % 25 == 0 or done == len(cases):
+                    print(f"{done}/{len(cases)}", flush=True)
 
     payload = {"results": {"results": results}}
     a.output.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")

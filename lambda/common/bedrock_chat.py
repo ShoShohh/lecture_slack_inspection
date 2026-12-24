@@ -8,10 +8,12 @@ from __future__ import annotations
 import json
 import os
 import re
+import time
 from types import SimpleNamespace
 from typing import Any, Optional
 
 import boto3
+from botocore.exceptions import ClientError
 
 
 DEFAULT_BEDROCK_MODEL = "amazon.nova-lite-v1:0"
@@ -147,7 +149,21 @@ class _BedrockCompletions:
         if system:
             kwargs["system"] = system
 
-        resp = self._runtime.converse(**kwargs)
+        # 講座アカウントの Bedrock はスロットリングしやすいので、評価用に短く再試行
+        last_err: Exception | None = None
+        resp = None
+        for attempt in range(5):
+            try:
+                resp = self._runtime.converse(**kwargs)
+                break
+            except ClientError as e:
+                last_err = e
+                code = (e.response.get("Error") or {}).get("Code", "")
+                if code not in {"ThrottlingException", "TooManyRequestsException"} or attempt == 4:
+                    raise
+                time.sleep(min(1.5 * (2 ** attempt), 12))
+        if resp is None:
+            raise last_err  # type: ignore[misc]
         raw = _content_from_converse(resp)
         content = _extract_json_text(raw) if response_format else raw
         return SimpleNamespace(

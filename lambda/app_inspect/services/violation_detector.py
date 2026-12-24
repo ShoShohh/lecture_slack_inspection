@@ -512,9 +512,20 @@ class ViolationDetector:
                     candidate_ids = []
 
             if is_warn:
-                article_id, step2_reason = self._pick_article(
-                    text, candidate_ids, articles, step1_reason
-                )
+                # 評価のスロットリング緩和: 条文第2段を飛ばし、候補先頭を採用（warn/safe 指標は不変）
+                if reason_tag == "bedrock" and os.environ.get(
+                    "BEDROCK_SKIP_ARTICLE_CHOICE", ""
+                ).strip().lower() in (
+                    "1",
+                    "true",
+                    "yes",
+                ):
+                    article_id = candidate_ids[0] if candidate_ids else None
+                    step2_reason = step1_reason
+                else:
+                    article_id, step2_reason = self._pick_article(
+                        text, candidate_ids, articles, step1_reason
+                    )
                 final_reason = f"[{reason_tag}] {step2_reason}"
             else:
                 article_id = None
